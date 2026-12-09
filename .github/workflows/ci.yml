@@ -110,17 +110,11 @@ jobs:
           name: refused
           path: refused.json
 
-  pages:
-    name: Build and deploy verification report
+  pages-build:
+    name: Build verification report
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [test, action-pass, action-expected-failure, action-refuses-host]
     runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -131,5 +125,18 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
+
+  # Separate job: deploy-pages can miss an artifact uploaded a moment earlier in the same job.
+  pages-deploy:
+    name: Deploy verification report
+    needs: pages-build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v5
