@@ -1,0 +1,25 @@
+{
+  "name": "woo-cache-check",
+  "version": "1.0.0",
+  "private": true,
+  "description": "GitHub Action that checks a WooCommerce-style staging cache: catalog HITs, cart/checkout/account bypass, session separation.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test",
+    "fixture:correct": "node fixture/store.mjs --mode correct --port 10510",
+    "fixture:misconfigured": "node fixture/store.mjs --mode misconfigured --port 10511",
+    "report": "node scripts/build-report.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^20.19.43",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}

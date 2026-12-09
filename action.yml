@@ -1,0 +1,65 @@
+name: WooCommerce Cache Check
+description: Check that anonymous catalog pages are cached while cart, checkout and logged-in pages bypass cache and keep sessions separate.
+author: iammehedi1
+branding:
+  icon: shield
+  color: purple
+inputs:
+  base-url:
+    description: Staging or local store URL, for example http://127.0.0.1:10510. Its host must be in allowed-hosts.
+    required: true
+  allowed-hosts:
+    description: Hosts the checker may contact, one per line or comma separated. Exact names only. Any other host, including redirect targets, is refused. Default 127.0.0.1 and localhost.
+    required: false
+  hit-rules:
+    description: 'Cache HIT rules, one "header-name: regex" per line (case-insensitive). A response is a HIT when any rule matches. Default matches x-cache, cf-cache-status, x-litespeed-cache, x-proxy-cache HIT values and a positive age.'
+    required: false
+  catalog-paths:
+    description: Anonymous catalog paths that must become cache HITs after warm-up. Default /, /shop/, /product/fictional-mug/.
+    required: false
+  bypass-paths:
+    description: Paths that must never be a HIT, anonymous or with a cart session. Default /cart/, /checkout/, /my-account/.
+    required: false
+  cart-path:
+    description: Cart page used for the session separation check. Default /cart/.
+    required: false
+  account-path:
+    description: Account page used for the logged-in journey. Default /my-account/.
+    required: false
+  repeat:
+    description: Requests per path (2 to 20). Default 3.
+    required: false
+  session-a-add-to-cart:
+    description: Path that adds a product to the cart for fictional session A. Default /?add-to-cart=101.
+    required: false
+  session-a-marker:
+    description: Text that must appear in session A's cart and never in session B's. Default "Fictional Mug".
+    required: false
+  session-b-add-to-cart:
+    description: Path that adds a product to the cart for fictional session B. Default /?add-to-cart=202.
+    required: false
+  session-b-marker:
+    description: Text that must appear in session B's cart and never in session A's. Default "Fictional Tote".
+    required: false
+  login-path:
+    description: GET path that logs in a fictional test user and sets the logged-in cookie. Default /?sim-login=fictional-alex (simulation only). Set to "none" to skip the logged-in journey.
+    required: false
+  login-marker:
+    description: Text that only the logged-in account page shows. Default "Hello fictional-alex".
+    required: false
+  timeout-ms:
+    description: Per-request timeout in milliseconds. Default 10000.
+    required: false
+  report-path:
+    description: Where to write the redacted JSON report. Default woo-cache-check-report.json.
+    required: false
+outputs:
+  result:
+    description: pass, fail, refused (target not allowlisted) or error.
+  failed:
+    description: Number of failed checks.
+  report-path:
+    description: Path of the redacted JSON report.
+runs:
+  using: node20
+  main: dist/index.js

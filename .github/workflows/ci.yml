@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Typecheck, dist check, Playwright tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Bundled dist/ matches source
+        run: |
+          npm run build
+          git diff --exit-code -- dist/
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
+        env:
+          CI: 'true'
+
+  action-pass:
+    name: Action vs correct store (expects pass)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start simulated store (correct mode)
+        run: |
+          node fixture/store.mjs --mode correct --port 10510 &
+          curl -sSf --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:10510/healthz
+      - name: Run woo-cache-check from this repo
+        id: check
+        uses: ./
+        with:
+          base-url: http://127.0.0.1:10510
+          report-path: report-pass.json
+      - name: Assert pass
+        run: test "${{ steps.check.outputs.result }}" = pass
+      - uses: actions/upload-artifact@v7
+        with:
+          name: report-pass
+          path: report-pass.json
+
+  action-expected-failure:
+    name: Action vs misconfigured store (expects failure)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start simulated store (misconfigured mode)
+        run: |
+          node fixture/store.mjs --mode misconfigured --port 10511 &
+          curl -sSf --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:10511/healthz
+      - name: Run woo-cache-check from this repo (this step should fail)
+        id: check
+        continue-on-error: true
+        uses: ./
+        with:
+          base-url: http://127.0.0.1:10511
+          report-path: report-expected-failure.json
+      - name: Assert the misconfiguration was reported as failure
+        run: |
+          test "${{ steps.check.outcome }}" = failure
+          test "${{ steps.check.outputs.result }}" = fail
+          node -e '
+            const r = require("./report-expected-failure.json");
+            const failed = r.results.filter(x => !x.pass).map(x => x.name);
+            for (const must of ["Session B sees only its own cart", "/cart/ bypasses cache (anonymous)"])
+              if (!failed.includes(must)) { console.error("missing expected failure:", must); process.exit(1); }
+            console.log("Expected failures present:", failed.length);
+          '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: report-expected-failure
+          path: report-expected-failure.json
+
+  action-refuses-host:
+    name: Action refuses a non-allowlisted host
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Point the action at example.com (this step should fail)
+        id: check
+        continue-on-error: true
+        uses: ./
+        with:
+          base-url: https://example.com
+      - name: Assert refused
+        run: |
+          test "${{ steps.check.outcome }}" = failure
+          test "${{ steps.check.outputs.result }}" = refused
+          echo '{"target":"https://example.com","outcome":"${{ steps.check.outcome }}","result":"${{ steps.check.outputs.result }}"}' > refused.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: refused
+          path: refused.json
+
+  pages:
+    name: Build and deploy verification report
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, action-pass, action-expected-failure, action-refuses-host]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: reports
+          merge-multiple: true
+      - run: node scripts/build-report.mjs --pass reports/report-pass.json --fail reports/report-expected-failure.json --refused reports/refused.json --out site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5

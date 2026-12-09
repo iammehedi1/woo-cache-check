@@ -1,0 +1,43 @@
+# Minimal caller workflow. Copy to .github/workflows/cache-check.yml in your project.
+# Point base-url at a staging store you control and list its host in allowed-hosts.
+name: Cache check
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  cache-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check staging cache behaviour
+        id: cache
+        uses: iammehedi1/woo-cache-check@v1
+        with:
+          base-url: https://staging.example.test
+          allowed-hosts: staging.example.test
+          # Match the headers your cache layer sends. One "header: regex" per line.
+          hit-rules: |
+            cf-cache-status: ^HIT$
+            x-cache: \bHIT\b
+          catalog-paths: |
+            /
+            /shop/
+            /product/example-product/
+          session-a-add-to-cart: /?add-to-cart=101
+          session-a-marker: Example Product One
+          session-b-add-to-cart: /?add-to-cart=202
+          session-b-marker: Example Product Two
+          # Real WooCommerce logins are POST forms with a nonce, so skip the GET-based login journey
+          # unless your staging site has a test-only login URL.
+          login-path: none
+      - name: Keep the redacted report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cache-check-report
+          path: ${{ steps.cache.outputs.report-path || 'woo-cache-check-report.json' }}
