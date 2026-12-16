@@ -4,6 +4,7 @@ A GitHub Action and CLI that walks fictional shoppers through a WooCommerce stag
 
 [![CI](https://github.com/iammehedi1/woo-cache-check/actions/workflows/ci.yml/badge.svg)](https://github.com/iammehedi1/woo-cache-check/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/iammehedi1/woo-cache-check)](https://github.com/iammehedi1/woo-cache-check/releases)
+[![Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-WooCommerce%20Cache%20Leak%20Check-blue?logo=github)](https://github.com/marketplace/actions/woocommerce-cache-leak-check)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [![Verification report: correct nginx config passes, leaky config fails with 6 critical findings](docs/report-desktop.png)](https://iammehedi1.github.io/woo-cache-check/)
