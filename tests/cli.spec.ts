@@ -32,3 +32,9 @@ test('password comes from an env var, never argv', () => {
   expect(r.code).toBe(0);
   expect(r.out).not.toContain('fixture-only-pass');
 });
+
+test('credentials in --base-url are refused without echoing the password', () => {
+  const r = cli(['--base-url', 'http://user:supersecret@127.0.0.1:10510', '--json']);
+  expect(r.code).toBe(2);
+  expect(r.out + r.err).not.toContain('supersecret');
+});

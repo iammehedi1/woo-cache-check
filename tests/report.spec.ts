@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -19,7 +19,10 @@ test.beforeAll(async () => {
     const r = await new Checker(buildConfig((n) => (n === 'base-url' ? `http://127.0.0.1:${port}` : undefined))).run();
     writeFileSync(join(inDir, `${name}.json`), JSON.stringify(r));
   }
-  copyFileSync(join(inDir, 'sim-pass.json'), join(inDir, 'woo-correct.json'));
+  const correctWithSkip = await new Checker(
+    buildConfig((n) => (n === 'base-url' ? 'http://127.0.0.1:10510' : n === 'store-api-path' ? '/wp-json/missing/' : undefined)),
+  ).run();
+  writeFileSync(join(inDir, 'woo-correct.json'), JSON.stringify(correctWithSkip));
   copyFileSync(join(inDir, 'sim-fail.json'), join(inDir, 'woo-leaky.json'));
   writeFileSync(join(inDir, 'woo-stack.json'), JSON.stringify({ wordpress: '0.0-test', woocommerce: '0.0-test', php: '0', nginx: '0', mariadb: '0', correct: 'http://127.0.0.1:10520', leaky: 'http://127.0.0.1:10521' }));
   copyFileSync('lab/nginx/correct.conf', join(inDir, 'correct.conf'));
@@ -85,4 +88,94 @@ test('390px: no horizontal scroll; keyboard: skip link first, every stop has a v
     });
     expect(outline, outline).toMatch(/ solid [1-9]/);
   }
+});
+
+test('journey headings count skipped checks truthfully', async ({ page }) => {
+  await page.goto(pageUrl);
+  await expect(page.locator('#correct-session-separation .count')).toHaveText('4 of 5 passed, 1 skipped');
+});
+
+test('decoder accepts header names with token punctuation', async ({ page }) => {
+  await page.goto(pageUrl);
+  await page.locator('#dec-input').fill('x_custom: HIT');
+  await expect(page.locator('#dec-output')).not.toContainText('No header lines found');
+});
+
+test('report escapes HTML in commit and repository values', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'woo-cache-report-xss-'));
+  const inDir = join(dir, 'reports');
+  mkdirSync(inDir, { recursive: true });
+  const out = join(dir, 'site');
+  execFileSync(process.execPath, ['scripts/build-report.mjs', '--in', inDir, '--out', out], {
+    env: {
+      ...process.env,
+      GITHUB_SHA: '"><script>alert(1)</script>',
+      GITHUB_RUN_ID: '1',
+      GITHUB_SERVER_URL: 'https://github.com/"onmouseover="x',
+      GITHUB_REPOSITORY: 'octo/repo',
+    },
+  });
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  expect(html).not.toContain('"><script>alert(1)</script>');
+  expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+  expect(html).not.toContain('"onmouseover="x');
+});
+
+test('report rejects non-http server URLs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'woo-cache-report-scheme-'));
+  const inDir = join(dir, 'reports');
+  mkdirSync(inDir, { recursive: true });
+  const out = join(dir, 'site');
+  execFileSync(process.execPath, ['scripts/build-report.mjs', '--in', inDir, '--out', out], {
+    env: {
+      ...process.env,
+      GITHUB_SHA: '0123456789abcdef',
+      GITHUB_RUN_ID: '',
+      GITHUB_SERVER_URL: 'javascript:alert(1)',
+      GITHUB_REPOSITORY: 'octo/project',
+    },
+  });
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  expect(html).not.toContain('javascript:');
+  expect(html).toContain('https://github.com/octo/project');
+});
+
+test('journey headings include warnings and skipped checks when failures exist', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'woo-cache-report-counts-'));
+  const inDir = join(dir, 'reports');
+  mkdirSync(inDir, { recursive: true });
+  const out = join(dir, 'site');
+  const mk = (id: string, status: string, severity: string) => ({
+    id,
+    journey: 'catalog',
+    severity,
+    name: id,
+    path: '/',
+    expected: 'HIT',
+    actual: 'BYPASS',
+    status,
+    pass: status !== 'fail',
+    detail: 'detail',
+    observations: [],
+  });
+  const report = {
+    tool: 'woo-cache-check',
+    version: '1.1.0',
+    target: 'http://127.0.0.1:10521',
+    ok: false,
+    passed: 1,
+    failed: 1,
+    warned: 1,
+    skipped: 1,
+    generatedAt: '2026-12-16T00:00:00.000Z',
+    layers: [],
+    rules: [],
+    results: [mk('catalog-hit', 'fail', 'medium'), mk('vary', 'warn', 'low'), mk('store-api-session-separation', 'skip', 'high')],
+  };
+  writeFileSync(join(inDir, 'woo-leaky.json'), JSON.stringify(report));
+  execFileSync(process.execPath, ['scripts/build-report.mjs', '--in', inDir, '--out', out], {
+    env: { ...process.env, GITHUB_SHA: '0123456789abcdef', GITHUB_RUN_ID: '', GITHUB_SERVER_URL: '', GITHUB_REPOSITORY: '' },
+  });
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  expect(html).toContain('1 of 3 failed, 1 warning, 1 skipped');
 });

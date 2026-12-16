@@ -25,18 +25,17 @@ export async function execute(input: (name: string) => string | undefined, workf
   let checker: Checker | undefined;
   try {
     checker = new Checker(buildConfig(input));
-    const report = await checker.run();
-    const scrub = checker.scrub.bind(checker);
-    const json = scrub(JSON.stringify(report, null, 2));
-    const markdown = scrub(toMarkdown(report));
+    const report = checker.scrubReport(await checker.run());
+    const json = JSON.stringify(report, null, 2);
+    const markdown = toMarkdown(report);
     const files: Record<string, string> = {};
     const reportPath = input('report-path')?.trim() || defaultReportPath;
     if (reportPath) write(reportPath, json + '\n'), (files['report-path'] = reportPath);
     const junit = input('junit-path')?.trim();
-    if (junit) write(junit, scrub(toJUnit(report))), (files['junit-path'] = junit);
+    if (junit) write(junit, toJUnit(report)), (files['junit-path'] = junit);
     const sarif = input('sarif-path')?.trim();
-    if (sarif) write(sarif, scrub(JSON.stringify(toSarif(report, workflowPath), null, 2)) + '\n'), (files['sarif-path'] = sarif);
-    return { result: report.ok ? 'pass' : 'fail', report: JSON.parse(json), json, markdown, files };
+    if (sarif) write(sarif, JSON.stringify(toSarif(report, workflowPath), null, 2) + '\n'), (files['sarif-path'] = sarif);
+    return { result: report.ok ? 'pass' : 'fail', report, json, markdown, files };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { result: err instanceof RefusedTargetError ? 'refused' : 'error', error: checker ? checker.scrub(msg) : msg, files: {} };

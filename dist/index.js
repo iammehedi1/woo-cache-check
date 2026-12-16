@@ -167,11 +167,22 @@ var DEFAULTS = {
 var RefusedTargetError = class extends Error {
 };
 var list = (s) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+var HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 function parseRules(text) {
   return text.split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
     const i = line.indexOf(":");
     if (i < 1) throw new Error(`Invalid hit rule "${line}". Use "header-name: regex".`);
-    return { header: line.slice(0, i).trim().toLowerCase(), pattern: new RegExp(line.slice(i + 1).trim(), "i") };
+    const header = line.slice(0, i).trim().toLowerCase();
+    const source = line.slice(i + 1).trim();
+    if (!HEADER_NAME.test(header)) throw new Error(`Invalid hit rule "${line}": "${header}" is not a valid header name.`);
+    if (!source) throw new Error(`Invalid hit rule "${line}": the regex is empty.`);
+    let pattern;
+    try {
+      pattern = new RegExp(source, "i");
+    } catch (err) {
+      throw new Error(`Invalid hit rule "${line}": ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return { header, pattern };
   });
 }
 var bool = (s, name) => {
@@ -224,6 +235,9 @@ function assertAllowed(url, allowedHosts) {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new RefusedTargetError(`Refused target "${url.protocol}" URL: only http and https are allowed.`);
   }
+  if (url.username || url.password) {
+    throw new RefusedTargetError("Refused target URL with credentials: remove the user name and password from the URL.");
+  }
   const host = url.hostname.toLowerCase();
   if (!allowedHosts.includes(host)) {
     throw new RefusedTargetError(`Refused target host "${host}": it is not in allowed-hosts (${allowedHosts.join(", ")}).`);
@@ -255,14 +269,29 @@ var Checker = class {
   layersSeen = /* @__PURE__ */ new Map();
   remember(setCookies, j) {
     for (const sc of setCookies) {
-      const pair = sc.split(";")[0];
+      const parts = sc.split(";");
+      const pair = parts[0];
       const eq = pair.indexOf("=");
       if (eq < 1) continue;
       const name = pair.slice(0, eq).trim();
       const value = pair.slice(eq + 1).trim();
       if (value) this.secrets.add(value);
       if (!j) continue;
-      if (!value || value === "deleted" || /expires=thu, 01[- ]jan[- ]1970/i.test(sc)) j.cookies.delete(name);
+      let maxAge = null;
+      let expiresAt = null;
+      for (const attr of parts.slice(1)) {
+        const i = attr.indexOf("=");
+        const key = (i === -1 ? attr : attr.slice(0, i)).trim().toLowerCase();
+        const attrValue = i === -1 ? "" : attr.slice(i + 1).trim();
+        if (key === "max-age") {
+          if (/^-?\d+$/.test(attrValue)) maxAge = Number(attrValue);
+        } else if (key === "expires") {
+          const t = Date.parse(attrValue);
+          if (Number.isFinite(t)) expiresAt = t;
+        }
+      }
+      const removed = !value || value === "deleted" || (maxAge !== null ? maxAge <= 0 : expiresAt !== null ? expiresAt <= Date.now() : /expires=thu, 01[- ]jan[- ]1970/i.test(sc));
+      if (removed) j.cookies.delete(name);
       else j.cookies.set(name, value);
     }
   }
@@ -429,7 +458,9 @@ var Checker = class {
       const b = await this.repeatGet(path, jarB);
       const obs = [...a.obs, ...b.obs.map((o) => ({ ...o, n: o.n + a.obs.length }))];
       const missing = [...a.obs, ...b.obs].every((o) => o.status === 404);
-      const leak = b.body.includes(c.sessionA.marker) || a.body.includes(c.sessionB.marker);
+      const leakA = b.body.includes(c.sessionA.marker);
+      const leakB = a.body.includes(c.sessionB.marker);
+      const leak = leakA || leakB;
       const hits = hitsOf(obs);
       add({
         id,
@@ -438,9 +469,9 @@ var Checker = class {
         name: `${label} never cached or shared`,
         path,
         expected: "BYPASS for both sessions, no item of the other session",
-        actual: leak ? "LEAK" : hits.length ? "HIT" : "BYPASS",
+        actual: missing ? "404" : leak ? "LEAK" : hits.length ? "HIT" : "BYPASS",
         status: missing ? "skip" : leak || hits.length ? "fail" : "pass",
-        detail: missing ? `${path} returned 404 for both sessions: endpoint not present, check skipped` : leak ? `Session B received session A's cart data ("${c.sessionA.marker}") from ${path}` : hits.length ? `HIT on request ${hits.map((o) => o.n).join(", ")} of ${obs.length} (requests 1-${a.obs.length} session A, then session B)` : `${obs.length} of ${obs.length} requests bypassed (sessions A and B)`,
+        detail: missing ? `${path} returned 404 for both sessions: endpoint not present, check skipped` : leakA ? `Session B received session A's cart data ("${c.sessionA.marker}") from ${path}` : leakB ? `Session A received session B's cart data ("${c.sessionB.marker}") from ${path}` : hits.length ? `HIT on request ${hits.map((o) => o.n).join(", ")} of ${obs.length} (requests 1-${a.obs.length} session A, then session B)` : `${obs.length} of ${obs.length} requests bypassed (sessions A and B)`,
         observations: obs
       });
     }
@@ -503,8 +534,8 @@ var Checker = class {
         name: `Logged-in catalog ${catPath} bypasses cache`,
         path: catPath,
         expected: "BYPASS",
-        status: catHit ? "fail" : "pass",
-        detail: catHit ? "Logged-in user was served the shared anonymous page (admin bar, account links and nonces are wrong or stale)" : "Bypassed for logged-in user",
+        status: loginError ? "skip" : catHit ? "fail" : "pass",
+        detail: loginError ?? (catHit ? "Logged-in user was served the shared anonymous page (admin bar, account links and nonces are wrong or stale)" : "Bypassed for logged-in user"),
         observations: cat.obs
       });
     }
@@ -570,6 +601,41 @@ var Checker = class {
     let out2 = text;
     for (const s of [...this.secrets].sort((a, b) => b.length - a.length)) if (s.length >= 4) out2 = out2.split(s).join("[redacted]");
     return out2;
+  }
+  // Scrub the report's free-text values before serialising, so a cookie value that happens to match a
+  // status word or a JSON/XML token cannot corrupt the JSON, XML or Markdown structure. Schema fields
+  // that are fixed by the checker stay intact; header maps are scrubbed by value, not by header name.
+  scrubReport(report) {
+    const results = report.results.map((r) => ({
+      ...r,
+      id: r.id,
+      journey: r.journey,
+      severity: r.severity,
+      status: r.status,
+      name: this.scrub(r.name),
+      path: this.scrub(r.path),
+      expected: this.scrub(r.expected),
+      actual: this.scrub(r.actual),
+      detail: this.scrub(r.detail),
+      observations: r.observations.map((o) => ({
+        ...o,
+        n: o.n,
+        status: o.status,
+        decision: o.decision,
+        cache: this.scrub(o.cache),
+        headers: Object.fromEntries(Object.entries(o.headers).map(([k, v]) => [this.scrub(k), this.scrub(v)]))
+      }))
+    }));
+    return {
+      ...report,
+      tool: report.tool,
+      version: report.version,
+      target: report.target,
+      generatedAt: report.generatedAt,
+      layers: report.layers,
+      rules: report.rules.map((x) => this.scrub(x)),
+      results
+    };
   }
 };
 
@@ -684,18 +750,17 @@ async function execute(input2, workflowPath2, defaultReportPath = "woo-cache-che
   let checker;
   try {
     checker = new Checker(buildConfig(input2));
-    const report = await checker.run();
-    const scrub = checker.scrub.bind(checker);
-    const json = scrub(JSON.stringify(report, null, 2));
-    const markdown = scrub(toMarkdown(report));
+    const report = checker.scrubReport(await checker.run());
+    const json = JSON.stringify(report, null, 2);
+    const markdown = toMarkdown(report);
     const files = {};
     const reportPath = input2("report-path")?.trim() || defaultReportPath;
     if (reportPath) write(reportPath, json + "\n"), files["report-path"] = reportPath;
     const junit = input2("junit-path")?.trim();
-    if (junit) write(junit, scrub(toJUnit(report))), files["junit-path"] = junit;
+    if (junit) write(junit, toJUnit(report)), files["junit-path"] = junit;
     const sarif = input2("sarif-path")?.trim();
-    if (sarif) write(sarif, scrub(JSON.stringify(toSarif(report, workflowPath2), null, 2)) + "\n"), files["sarif-path"] = sarif;
-    return { result: report.ok ? "pass" : "fail", report: JSON.parse(json), json, markdown, files };
+    if (sarif) write(sarif, JSON.stringify(toSarif(report, workflowPath2), null, 2) + "\n"), files["sarif-path"] = sarif;
+    return { result: report.ok ? "pass" : "fail", report, json, markdown, files };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { result: err instanceof RefusedTargetError ? "refused" : "error", error: checker ? checker.scrub(msg) : msg, files: {} };

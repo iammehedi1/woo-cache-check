@@ -111,7 +111,7 @@ const server = http.createServer(async (req, res) => {
 
   // Actions are never cached.
   const add = url.searchParams.get('add-to-cart');
-  if (add && PRODUCTS[add]) {
+  if (add && Object.hasOwn(PRODUCTS, add)) {
     // misconfigured: the add-to-cart redirect is cached by URL WITH its Set-Cookie (like nginx with
     // fastcgi_ignore_headers Set-Cookie), so the next shopper on the same URL gets the first shopper's session.
     const actionKey = `action:${url.pathname}${url.search}`;

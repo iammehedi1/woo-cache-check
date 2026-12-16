@@ -89,8 +89,8 @@ Decisions that are not obvious:
 - **Cookies derived from cart contents are not identity.** `woocommerce_cart_hash` is the same for any two shoppers with the same items. The first CI run against real WooCommerce flagged that as a shared session; it is now excluded (see `src/check.ts`, `SESSION_COOKIE`), with a fixture that reproduces it.
 - **Every layer, not one header.** Cloudflare in front of nginx sends both `cf-cache-status: DYNAMIC` and `x-fastcgi-cache: HIT`. The response counts as served from cache when any shared layer says `HIT`, `STALE`, `UPDATING` or `REVALIDATED`. LiteSpeed `hit,private` is a per-visitor cache and does not count; Varnish is read from the number of IDs in `X-Varnish`; Fastly from the edge (last) value of `X-Cache` under shielding.
 - **The login probe never primes the cache.** The WooCommerce login nonce is read from `/my-account/?wcc-login=<random>`, so the anonymous login page is not stored under `/my-account/` before the logged-in journey runs.
-- **No runtime dependencies.** Inputs are `INPUT_*` env vars, outputs go to `GITHUB_OUTPUT`; esbuild bundles `dist/index.js` (36 KB). CI rebuilds and fails if `dist/` differs from source.
-- **Two layers of redaction.** Sensitive header values are replaced before they enter the report, and every cookie value and the login password are scrubbed from all output text at the end.
+- **No runtime dependencies.** Inputs are `INPUT_*` env vars, outputs go to `GITHUB_OUTPUT`; esbuild bundles `dist/index.js` (38 KB). CI rebuilds and fails if `dist/` differs from source.
+- **Two layers of redaction.** Sensitive header values are replaced before they enter the report, and every cookie value and the login password are scrubbed from report fields before output is written.
 
 ## Checks
 
@@ -145,7 +145,7 @@ Outputs: `result` (`pass`, `fail`, `refused`, `error`), `failed`, `warned`, `lay
 | Action against real WooCommerce, correct and leaky nginx `fastcgi_cache` | CI only (Docker Compose, `lab/`) | WordPress 7.2, WooCommerce 11.3.2, PHP-FPM 8.3, nginx 1.27, MariaDB 11.4 (versions are read from the stack at run time and printed on the report) |
 | Action against the Node simulation (pass, expected failure, refused host) | CI | `runs.using: node24`, ubuntu-latest |
 | Published `@v1` tag with v1.0 inputs | CI, every push | whatever `v1` points to |
-| 40 Playwright tests: checker, profiles, 2000-case seeded fuzz of the header and rule parsers, CLI exit codes, JUnit/SARIF shape, report page in Chromium (desktop, 390 px, keyboard) | local and CI | Node 20+ |
+| 53 Playwright tests: checker, profiles, 2000-case seeded fuzz of the header and rule parsers, CLI exit codes, JUnit/SARIF shape, report page in Chromium (desktop, 390 px, keyboard) | local and CI | Node 20+ |
 
 Cloudflare, Varnish, LiteSpeed and Fastly profiles are tested against recorded header shapes, not live services. Only nginx `fastcgi_cache` has an end-to-end lab.
 

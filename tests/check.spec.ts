@@ -1,9 +1,12 @@
 import { test, expect } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildConfig, Checker, parseRules, redactHeaders, isHit, RefusedTargetError, type Report } from '../src/check.ts';
+import { execute } from '../src/run.ts';
 
 const CORRECT = 'http://127.0.0.1:10510';
 const BROKEN = 'http://127.0.0.1:10511';
@@ -105,13 +108,16 @@ test.describe('cache decision per route', () => {
     expect(decision(good, 'Logged-in account page bypasses cache').status).toBe('pass');
     const bad = await run({ 'base-url': CORRECT, 'login-username': 'fictional-alex', 'login-password': 'wrong-pass' });
     expect(decision(bad, 'Logged-in account page bypasses cache').detail).toContain('did not set a wordpress_logged_in_ cookie');
+    expect(decision(bad, 'Logged-in catalog / bypasses cache').status).toBe('skip');
   });
 
   test('paths set to none are skipped, and a 404 endpoint is reported as skipped', async () => {
     const r = await run({ 'base-url': CORRECT, 'fragments-path': 'none', 'store-api-path': '/wp-json/missing/', 'utm-check': 'false', 'login-path': 'none' });
     expect(r.results.some((x) => x.id === 'cart-fragments-session-separation')).toBe(false);
     expect(r.results.some((x) => x.id === 'utm-cache-key')).toBe(false);
-    expect(r.results.find((x) => x.id === 'store-api-session-separation')?.status).toBe('skip');
+    const storeApi = r.results.find((x) => x.id === 'store-api-session-separation');
+    expect(storeApi?.status).toBe('skip');
+    expect(storeApi?.actual).toBe('404');
     expect(r.skipped).toBe(1);
   });
 
@@ -226,5 +232,221 @@ test.describe('helpers', () => {
   test('redactHeaders hides cookie, auth and session headers', () => {
     const out = redactHeaders({ cookie: 'a=1', 'set-cookie': 'b=2', authorization: 'Bearer x', 'x-wc-session': 's', 'x-cache': 'HIT' });
     expect(out).toEqual({ cookie: '[redacted]', 'set-cookie': '[redacted]', authorization: '[redacted]', 'x-wc-session': '[redacted]', 'x-cache': 'HIT' });
+  });
+});
+
+test.describe('hardening regressions', () => {
+  test('parseRules rejects invalid header names, empty regexes and malformed regexes before any request', () => {
+    expect(() => parseRules('bad header: HIT')).toThrow(/Invalid hit rule/);
+    expect(() => parseRules('x-cache:')).toThrow(/Invalid hit rule/);
+    expect(() => parseRules('x-cache: [')).toThrow(/Invalid hit rule/);
+    expect(parseRules('x-custom_header: HIT')[0].header).toBe('x-custom_header');
+  });
+
+  test('base URL credentials are refused without echoing the password', () => {
+    const inputs = { 'base-url': 'http://user:supersecret@127.0.0.1:10510' };
+    expect(() => new Checker(cfg(inputs))).toThrow(RefusedTargetError);
+    let message = '';
+    try {
+      new Checker(cfg(inputs));
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).not.toContain('supersecret');
+    const a = runAction(inputs);
+    expect(a.status).toBe(1);
+    expect(a.output).toContain('result=refused');
+    expect(a.stdout + a.report + a.summary).not.toContain('supersecret');
+  });
+
+  test('cookies cleared with Max-Age=0 or a past Expires date are removed from the jar', async () => {
+    for (const clear of ['Max-Age=0', 'Expires=Wed, 21 Oct 2015 07:28:00 GMT']) {
+      let posts = 0;
+      const server = createServer((req, res) => {
+        const url = new URL(req.url ?? '/', 'http://store.invalid');
+        const cookie = req.headers.cookie ?? '';
+        req.resume();
+        if (req.method === 'POST' && url.pathname === '/my-account/') {
+          posts++;
+          res.writeHead(302, { location: '/my-account/', 'set-cookie': ['wordpress_logged_in_sim=tok123; Path=/'] });
+          res.end();
+          return;
+        }
+        if (url.pathname === '/my-account/') {
+          if (cookie.includes('wordpress_logged_in_sim=tok123')) {
+            res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store', 'x-cache': 'BYPASS', 'set-cookie': [`wordpress_logged_in_sim=tok123; Path=/; ${clear}`] });
+            res.end('<p>LOGGED_IN</p>');
+          } else if (url.searchParams.has('wcc-login')) {
+            res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store', 'x-cache': 'BYPASS' });
+            res.end('<form><input type="hidden" name="woocommerce-login-nonce" value="n1" /><input name="username" /><input name="password" /></form>');
+          } else {
+            res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store', 'x-cache': 'BYPASS' });
+            res.end('<p>LOGIN_FORM</p>');
+          }
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store', 'x-cache': 'BYPASS' });
+        res.end('<p>other</p>');
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const { port } = server.address() as AddressInfo;
+        const r = await run({
+          'base-url': `http://127.0.0.1:${port}`,
+          'login-username': 'u',
+          'login-password': 'secret-pass',
+          'login-marker': 'LOGGED_IN',
+          'catalog-paths': '/',
+          'bypass-paths': '/cart/',
+          'fragments-path': 'none',
+          'store-api-path': 'none',
+          'utm-check': 'false',
+          repeat: '2',
+        });
+        const acct = decision(r, 'Logged-in account page bypasses cache');
+        expect(acct.detail, clear).toContain('did not set a wordpress_logged_in_ cookie');
+        expect(acct.status, clear).toBe('fail');
+        expect(posts, clear).toBeGreaterThan(0);
+      } finally {
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        });
+      }
+    }
+  });
+
+  test('malformed Max-Age attributes do not delete a cookie', async () => {
+    for (const attr of ['Max-Age', 'Max-Age=']) {
+      let posts = 0;
+      const server = createServer((req, res) => {
+        const url = new URL(req.url ?? '/', 'http://store.invalid');
+        const cookie = req.headers.cookie ?? '';
+        req.resume();
+        if (req.method === 'POST' && url.pathname === '/my-account/') {
+          posts++;
+          res.writeHead(302, { location: '/my-account/', 'set-cookie': [`wordpress_logged_in_sim=tok123; Path=/; ${attr}`] });
+          res.end();
+          return;
+        }
+        if (url.pathname === '/my-account/') {
+          if (cookie.includes('wordpress_logged_in_sim=tok123')) {
+            res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store', 'x-cache': 'BYPASS' });
+            res.end('<p>LOGGED_IN</p>');
+          } else if (url.searchParams.has('wcc-login')) {
+            res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store', 'x-cache': 'BYPASS' });
+            res.end('<form><input type="hidden" name="woocommerce-login-nonce" value="n1" /><input name="username" /><input name="password" /></form>');
+          } else {
+            res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store', 'x-cache': 'BYPASS' });
+            res.end('<p>LOGIN_FORM</p>');
+          }
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store', 'x-cache': 'BYPASS' });
+        res.end('<p>other</p>');
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const { port } = server.address() as AddressInfo;
+        const r = await run({
+          'base-url': `http://127.0.0.1:${port}`,
+          'login-username': 'u',
+          'login-password': 'secret-pass',
+          'login-marker': 'LOGGED_IN',
+          'catalog-paths': '/',
+          'bypass-paths': '/cart/',
+          'fragments-path': 'none',
+          'store-api-path': 'none',
+          'utm-check': 'false',
+          repeat: '2',
+        });
+        const acct = decision(r, 'Logged-in account page bypasses cache');
+        expect(acct.status, attr).toBe('pass');
+        expect(posts, attr).toBeGreaterThan(0);
+      } finally {
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        });
+      }
+    }
+  });
+
+  test('a short cookie value matching a report token does not corrupt JSON, JUnit or SARIF output', async () => {
+    const server = createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, {
+        'content-type': 'text/html',
+        'cache-control': 'no-store',
+        'x-cache': 'BYPASS',
+        'x-debug': 'leakme-not-in-output',
+        version: 'leakme-not-in-output',
+        id: 'leakme-not-in-output',
+        'set-cookie': ['session_marker=leakme-not-in-output; Path=/', 'session_flag=true; Path=/', 'session_state=pass; Path=/'],
+      });
+      res.end('<p>ok</p>');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const dir = mkdtempSync(join(tmpdir(), 'woo-cache-check-scrub-'));
+      const inputs: Record<string, string> = {
+        'base-url': `http://127.0.0.1:${port}`,
+        'hit-rules': 'x-debug: leakme-not-in-output\nversion: leakme-not-in-output\nid: leakme-not-in-output',
+        'login-path': 'none',
+        'catalog-paths': '/',
+        'bypass-paths': '/cart/',
+        'fragments-path': 'none',
+        'store-api-path': 'none',
+        'utm-check': 'false',
+        repeat: '2',
+        'junit-path': join(dir, 'junit.xml'),
+        'sarif-path': join(dir, 'results.sarif'),
+      };
+      const out = await execute((n) => inputs[n], undefined, '');
+      expect(out.result, out.error).toBe('fail');
+      expect(out.json, out.error).toBeDefined();
+      const report = JSON.parse(out.json!) as Report;
+      expect(report.ok).toBe(false);
+      expect(report.results.some((x) => x.status === 'fail')).toBe(true);
+      expect(report.results.find((x) => x.id === 'catalog-hit')?.status).toBe('pass');
+      for (const x of report.results) expect(['pass', 'fail', 'warn', 'skip']).toContain(x.status);
+      expect(out.json!).not.toContain('leakme-not-in-output');
+      expect(out.markdown!).not.toContain('leakme-not-in-output');
+      expect(out.json!).toContain('"ok": false');
+      const junit = readFileSync(join(dir, 'junit.xml'), 'utf8');
+      expect(junit).toContain('<testcase ');
+      expect(junit).not.toContain('leakme-not-in-output');
+      const sarif = readFileSync(join(dir, 'results.sarif'), 'utf8');
+      expect((JSON.parse(sarif) as { version: string }).version).toBe('2.1.0');
+      expect(sarif).not.toContain('leakme-not-in-output');
+    } finally {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+    }
+  });
+
+  test('simulation ignores unknown add-to-cart ids instead of crashing', async ({ request }) => {
+    for (const id of ['constructor', '__proto__']) {
+      const res = await request.get(`${CORRECT}/?add-to-cart=${id}`);
+      expect(res.status(), id).toBe(200);
+      expect(await res.text()).toContain('Fictional Store');
+    }
+  });
+
+  test('Store API leak attribution names the shopper that received the other item', async () => {
+    const r = await run({
+      'base-url': CORRECT,
+      'session-a-marker': 'NotPresent',
+      'session-b-marker': 'Fictional Mug',
+      'fragments-path': 'none',
+      'utm-check': 'false',
+      'login-path': 'none',
+    });
+    const api = decision(r, 'Store API cart never cached or shared');
+    expect(api.actual).toBe('LEAK');
+    expect(api.detail).toContain('Session A received session B\'s cart data ("Fictional Mug")');
   });
 });

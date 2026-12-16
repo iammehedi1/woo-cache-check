@@ -15,7 +15,7 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 
 function render(raw: string): string {
   if (!raw.trim()) return '<p class="dec-empty">Paste headers or pick an example; the decoded layers and findings appear here.</p>';
-  if (!raw.split(/\r?\n/).some((l) => /^[A-Za-z0-9-]+:\s?/.test(l.trim())))
+  if (!raw.split(/\r?\n/).some((l) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:\s?/.test(l.trim())))
     return '<p class="dec-error" role="alert">No header lines found. Paste lines such as <code>x-fastcgi-cache: HIT</code>, one per line, for example from <code>curl -sI https://staging.example.test/shop/</code>.</p>';
   const a = analyzeResponse(headerGetter(raw));
   const label = (id: string) => PROFILES.find((p) => p.id === id)?.label ?? id;

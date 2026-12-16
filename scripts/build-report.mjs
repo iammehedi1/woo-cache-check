@@ -30,7 +30,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const env = process.env;
 const sha = env.GITHUB_SHA || execSync('git rev-parse HEAD', { cwd: root }).toString().trim();
 const repo = env.GITHUB_REPOSITORY || 'iammehedi1/woo-cache-check';
-const server = env.GITHUB_SERVER_URL || 'https://github.com';
+const serverRaw = env.GITHUB_SERVER_URL || 'https://github.com';
+const server = /^https?:\/\//i.test(serverRaw) ? serverRaw : 'https://github.com';
 const repoUrl = `${server}/${repo}`;
 const runUrl = env.GITHUB_RUN_ID ? `${repoUrl}/actions/runs/${env.GITHUB_RUN_ID}` : null;
 const built = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
@@ -74,7 +75,10 @@ function sheet(report, id) {
     if (!rs.length) return '';
     const bad = rs.filter((r) => status(r) === 'fail').length;
     const warn = rs.filter((r) => status(r) === 'warn').length;
-    return `<h4 id="${id}-${key}">${name} <span class="count">${bad ? `${bad} of ${rs.length} failed` : `${rs.length - warn} of ${rs.length} passed${warn ? `, ${warn} warning` : ''}`}</span></h4>
+    const skip = rs.filter((r) => status(r) === 'skip').length;
+    const pass = rs.filter((r) => status(r) === 'pass').length;
+    const extra = `${warn ? `, ${warn} warning${warn === 1 ? '' : 's'}` : ''}${skip ? `, ${skip} skipped` : ''}`;
+    return `<h4 id="${id}-${key}">${name} <span class="count">${bad ? `${bad} of ${rs.length} failed${extra}` : `${pass} of ${rs.length} passed${extra}`}</span></h4>
 <p class="about">${about}</p>
 <div class="tbl" role="region" aria-label="${esc(name)} checks" tabindex="0"><table>
 <thead><tr><th scope="col">Result</th><th scope="col">Check</th><th scope="col">Path</th><th scope="col">Requests</th><th scope="col">Observed</th></tr></thead>
@@ -162,7 +166,7 @@ const html = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>woo-cache-check: cache inspection report${version ? ` (v${esc(version)})` : ''}</title>
-<meta name="description" content="woo-cache-check run against real WooCommerce behind nginx fastcgi_cache: a correct config that passes and a leaky one that fails. Built by CI from commit ${sha.slice(0, 7)}.">
+<meta name="description" content="woo-cache-check run against real WooCommerce behind nginx fastcgi_cache: a correct config that passes and a leaky one that fails. Built by CI from commit ${esc(sha.slice(0, 7))}.">
 <meta name="theme-color" content="#0d4f47">
 <link rel="preload" href="fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="styles.css">
@@ -172,11 +176,11 @@ const html = `<!doctype html>
 <a class="skip" href="#main">Skip to report</a>
 <header class="mast">
 <div class="wrap mast-in">
-<a class="brand" href="${repoUrl}">woo-cache-check</a>
+<a class="brand" href="${esc(repoUrl)}">woo-cache-check</a>
 <nav aria-label="Project">
-<a href="${repoUrl}#quick-start">Use the action</a>
-<a href="${repoUrl}/releases">Releases</a>
-<a href="${repoUrl}">Source</a>
+<a href="${esc(repoUrl)}#quick-start">Use the action</a>
+<a href="${esc(repoUrl)}/releases">Releases</a>
+<a href="${esc(repoUrl)}">Source</a>
 </nav>
 </div>
 </header>
@@ -198,9 +202,9 @@ const html = `<!doctype html>
 <h1>Cache inspection report</h1>
 <p class="lede">${verdict}</p>
 <dl class="form">
-${field('Tested commit', `<a href="${repoUrl}/commit/${sha}"><code>${sha.slice(0, 12)}</code></a>`)}
-${field('CI run', runUrl ? `<a href="${runUrl}">Run ${esc(env.GITHUB_RUN_NUMBER ?? env.GITHUB_RUN_ID)}</a>` : 'Local build')}
-${field('Built', `<time class="num" datetime="${built}">${utc(built)}</time>`)}
+${field('Tested commit', `<a href="${esc(repoUrl)}/commit/${esc(sha)}"><code>${esc(sha.slice(0, 12))}</code></a>`)}
+${field('CI run', runUrl ? `<a href="${esc(runUrl)}">Run ${esc(env.GITHUB_RUN_NUMBER ?? env.GITHUB_RUN_ID)}</a>` : 'Local build')}
+${field('Built', `<time class="num" datetime="${esc(built)}">${utc(built)}</time>`)}
 ${field('Action', version ? `<code>v${esc(version)}</code>` : '<span class="muted">unknown</span>')}
 ${field('WordPress', st ? `<code>${esc(st.wordpress)}</code>` : '<span class="muted">not supplied</span>')}
 ${field('WooCommerce', st ? `<code>${esc(st.woocommerce)}</code>` : '<span class="muted">not supplied</span>')}
@@ -291,7 +295,7 @@ bash lab/setup.sh            # real WooCommerce lab: needs Docker (CI runs it)</
 </main>
 </div>
 <footer class="foot">
-<div class="wrap"><p>Built from commit <a href="${repoUrl}/commit/${sha}"><code>${sha.slice(0, 12)}</code></a>${runUrl ? ` in <a href="${runUrl}">CI run ${esc(env.GITHUB_RUN_NUMBER ?? env.GITHUB_RUN_ID)}</a>` : ''}. MIT licensed. Fonts: Public Sans and JetBrains Mono, <a href="fonts/OFL.txt">SIL Open Font License</a>.</p></div>
+<div class="wrap"><p>Built from commit <a href="${esc(repoUrl)}/commit/${esc(sha)}"><code>${esc(sha.slice(0, 12))}</code></a>${runUrl ? ` in <a href="${esc(runUrl)}">CI run ${esc(env.GITHUB_RUN_NUMBER ?? env.GITHUB_RUN_ID)}</a>` : ''}. MIT licensed. Fonts: Public Sans and JetBrains Mono, <a href="fonts/OFL.txt">SIL Open Font License</a>.</p></div>
 </footer>
 </body>
 </html>

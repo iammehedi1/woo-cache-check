@@ -110,6 +110,8 @@ const list = (s: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
 // One rule per line: "header-name: regex" (regex is case-insensitive). Commas are allowed inside the regex.
 export function parseRules(text: string): Rule[] {
   return text
@@ -119,7 +121,17 @@ export function parseRules(text: string): Rule[] {
     .map((line) => {
       const i = line.indexOf(':');
       if (i < 1) throw new Error(`Invalid hit rule "${line}". Use "header-name: regex".`);
-      return { header: line.slice(0, i).trim().toLowerCase(), pattern: new RegExp(line.slice(i + 1).trim(), 'i') };
+      const header = line.slice(0, i).trim().toLowerCase();
+      const source = line.slice(i + 1).trim();
+      if (!HEADER_NAME.test(header)) throw new Error(`Invalid hit rule "${line}": "${header}" is not a valid header name.`);
+      if (!source) throw new Error(`Invalid hit rule "${line}": the regex is empty.`);
+      let pattern: RegExp;
+      try {
+        pattern = new RegExp(source, 'i');
+      } catch (err) {
+        throw new Error(`Invalid hit rule "${line}": ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return { header, pattern };
     });
 }
 
@@ -174,6 +186,9 @@ export function buildConfig(get: (name: string) => string | undefined): Config {
 export function assertAllowed(url: URL, allowedHosts: string[]): void {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new RefusedTargetError(`Refused target "${url.protocol}" URL: only http and https are allowed.`);
+  }
+  if (url.username || url.password) {
+    throw new RefusedTargetError('Refused target URL with credentials: remove the user name and password from the URL.');
   }
   // URL.hostname keeps IPv6 brackets; compare exact names only, no wildcards or suffix matching.
   const host = url.hostname.toLowerCase();
@@ -230,15 +245,34 @@ export class Checker {
 
   private remember(setCookies: string[], j?: Jar) {
     for (const sc of setCookies) {
-      const pair = sc.split(';')[0];
+      const parts = sc.split(';');
+      const pair = parts[0];
       const eq = pair.indexOf('=');
       if (eq < 1) continue;
       const name = pair.slice(0, eq).trim();
       const value = pair.slice(eq + 1).trim();
       if (value) this.secrets.add(value);
       if (!j) continue;
-      // WordPress clears cookies by sending an expired, empty value.
-      if (!value || value === 'deleted' || /expires=thu, 01[- ]jan[- ]1970/i.test(sc)) j.cookies.delete(name);
+      let maxAge: number | null = null;
+      let expiresAt: number | null = null;
+      for (const attr of parts.slice(1)) {
+        const i = attr.indexOf('=');
+        const key = (i === -1 ? attr : attr.slice(0, i)).trim().toLowerCase();
+        const attrValue = i === -1 ? '' : attr.slice(i + 1).trim();
+        if (key === 'max-age') {
+          if (/^-?\d+$/.test(attrValue)) maxAge = Number(attrValue);
+        } else if (key === 'expires') {
+          const t = Date.parse(attrValue);
+          if (Number.isFinite(t)) expiresAt = t;
+        }
+      }
+      // WordPress clears cookies by sending an expired, empty value. RFC 6265 also lets Max-Age
+      // (which takes precedence over Expires) or any past Expires date delete a cookie.
+      const removed =
+        !value ||
+        value === 'deleted' ||
+        (maxAge !== null ? maxAge <= 0 : expiresAt !== null ? expiresAt <= Date.now() : /expires=thu, 01[- ]jan[- ]1970/i.test(sc));
+      if (removed) j.cookies.delete(name);
       else j.cookies.set(name, value);
     }
   }
@@ -442,7 +476,9 @@ export class Checker {
       const b = await this.repeatGet(path, jarB);
       const obs = [...a.obs, ...b.obs.map((o) => ({ ...o, n: o.n + a.obs.length }))];
       const missing = [...a.obs, ...b.obs].every((o) => o.status === 404);
-      const leak = b.body.includes(c.sessionA.marker) || a.body.includes(c.sessionB.marker);
+      const leakA = b.body.includes(c.sessionA.marker);
+      const leakB = a.body.includes(c.sessionB.marker);
+      const leak = leakA || leakB;
       const hits = hitsOf(obs);
       add({
         id,
@@ -451,15 +487,17 @@ export class Checker {
         name: `${label} never cached or shared`,
         path,
         expected: 'BYPASS for both sessions, no item of the other session',
-        actual: leak ? 'LEAK' : hits.length ? 'HIT' : 'BYPASS',
+        actual: missing ? '404' : leak ? 'LEAK' : hits.length ? 'HIT' : 'BYPASS',
         status: missing ? 'skip' : leak || hits.length ? 'fail' : 'pass',
         detail: missing
           ? `${path} returned 404 for both sessions: endpoint not present, check skipped`
-          : leak
+          : leakA
             ? `Session B received session A's cart data ("${c.sessionA.marker}") from ${path}`
-            : hits.length
-              ? `HIT on request ${hits.map((o) => o.n).join(', ')} of ${obs.length} (requests 1-${a.obs.length} session A, then session B)`
-              : `${obs.length} of ${obs.length} requests bypassed (sessions A and B)`,
+            : leakB
+              ? `Session A received session B's cart data ("${c.sessionB.marker}") from ${path}`
+              : hits.length
+                ? `HIT on request ${hits.map((o) => o.n).join(', ')} of ${obs.length} (requests 1-${a.obs.length} session A, then session B)`
+                : `${obs.length} of ${obs.length} requests bypassed (sessions A and B)`,
         observations: obs,
       });
     }
@@ -530,8 +568,8 @@ export class Checker {
         name: `Logged-in catalog ${catPath} bypasses cache`,
         path: catPath,
         expected: 'BYPASS',
-        status: catHit ? 'fail' : 'pass',
-        detail: catHit ? 'Logged-in user was served the shared anonymous page (admin bar, account links and nonces are wrong or stale)' : 'Bypassed for logged-in user',
+        status: loginError ? 'skip' : catHit ? 'fail' : 'pass',
+        detail: loginError ?? (catHit ? 'Logged-in user was served the shared anonymous page (admin bar, account links and nonces are wrong or stale)' : 'Bypassed for logged-in user'),
         observations: cat.obs,
       });
     }
@@ -603,5 +641,41 @@ export class Checker {
     let out = text;
     for (const s of [...this.secrets].sort((a, b) => b.length - a.length)) if (s.length >= 4) out = out.split(s).join('[redacted]');
     return out;
+  }
+
+  // Scrub the report's free-text values before serialising, so a cookie value that happens to match a
+  // status word or a JSON/XML token cannot corrupt the JSON, XML or Markdown structure. Schema fields
+  // that are fixed by the checker stay intact; header maps are scrubbed by value, not by header name.
+  scrubReport(report: Report): Report {
+    const results = report.results.map((r) => ({
+      ...r,
+      id: r.id,
+      journey: r.journey,
+      severity: r.severity,
+      status: r.status,
+      name: this.scrub(r.name),
+      path: this.scrub(r.path),
+      expected: this.scrub(r.expected),
+      actual: this.scrub(r.actual),
+      detail: this.scrub(r.detail),
+      observations: r.observations.map((o) => ({
+        ...o,
+        n: o.n,
+        status: o.status,
+        decision: o.decision,
+        cache: this.scrub(o.cache),
+        headers: Object.fromEntries(Object.entries(o.headers).map(([k, v]) => [this.scrub(k), this.scrub(v)])),
+      })),
+    }));
+    return {
+      ...report,
+      tool: report.tool,
+      version: report.version,
+      target: report.target,
+      generatedAt: report.generatedAt,
+      layers: report.layers,
+      rules: report.rules.map((x) => this.scrub(x)),
+      results,
+    };
   }
 }

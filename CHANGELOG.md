@@ -2,6 +2,19 @@
 
 All notable changes to this action. Versions follow semver; `@v1` always points at the latest 1.x release.
 
+## Unreleased
+
+### Fixed
+- `hit-rules` rejects invalid header names, empty regexes and malformed patterns before any request with a readable error, instead of failing later inside `Headers.get`.
+- Target URLs with embedded credentials are refused without echoing the user name or password in output.
+- Cookie deletion from `Set-Cookie` honours `Max-Age` and any past `Expires` date, not only empty/`deleted`/1970 values; malformed empty `Max-Age` attributes keep the cookie instead of deleting it.
+- Report scrubbing runs on report fields before JSON, JUnit, SARIF and Markdown are built, so a cookie value matching a token such as `true` or `pass` cannot corrupt the output or make the run fail. Header maps are scrubbed by value, so response headers named `version`, `id` or `status` do not bypass scrubbing.
+- A skipped Store API endpoint reports `actual: "404"`, and cart-fragments/Store API leak details name the shopper that actually received the other item.
+- The logged-in catalog check is skipped when the login fails instead of reporting a misleading failure or pass.
+- The header decoder accepts the full HTTP header-name token syntax (for example names containing `_`).
+- Verification report journey headings count skipped checks truthfully, including alongside failures; non-http(s) server URL values fall back to https://github.com; and commit/repository/run values from the environment are HTML-escaped.
+- The simulated store ignores unknown `add-to-cart` ids instead of crashing on prototype names such as `constructor` or `__proto__`.
+
 ## 1.1.0 (2026-12-16)
 
 Compatible with 1.0: every 1.0 input keeps its meaning, and an explicit `hit-rules` still decides HIT exactly as before.
