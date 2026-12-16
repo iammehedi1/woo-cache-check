@@ -1,4 +1,4 @@
-# Minimal caller workflow. Copy to .github/workflows/cache-check.yml in your project.
+# Caller workflow. Copy to .github/workflows/cache-check.yml in your project.
 # Point base-url at a staging store you control and list its host in allowed-hosts.
 name: Cache check
 
@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  security-events: write # only for the SARIF upload step
 
 jobs:
   cache-check:
@@ -20,24 +21,36 @@ jobs:
         with:
           base-url: https://staging.example.test
           allowed-hosts: staging.example.test
-          # Match the headers your cache layer sends. One "header: regex" per line.
-          hit-rules: |
-            cf-cache-status: ^HIT$
-            x-cache: \bHIT\b
+          # auto reads Cloudflare, nginx, Varnish, LiteSpeed, Fastly and generic X-Cache/Age headers.
+          cache-profile: auto
           catalog-paths: |
             /
             /shop/
             /product/example-product/
+          # Two real products on staging and text that appears in the cart for each.
           session-a-add-to-cart: /?add-to-cart=101
           session-a-marker: Example Product One
           session-b-add-to-cart: /?add-to-cart=202
           session-b-marker: Example Product Two
-          # Real WooCommerce logins are POST forms with a nonce, so skip the GET-based login journey
-          # unless your staging site has a test-only login URL.
-          login-path: none
-      - name: Keep the redacted report
+          # A throwaway customer account that exists only on staging.
+          login-username: cache-check-customer
+          login-password: ${{ secrets.CACHE_CHECK_PASSWORD }}
+          login-marker: woocommerce-MyAccount-navigation
+          junit-path: cache-check/junit.xml
+          sarif-path: cache-check/results.sarif
+
+      - name: Keep the redacted reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: cache-check-report
-          path: ${{ steps.cache.outputs.report-path || 'woo-cache-check-report.json' }}
+          name: cache-check
+          path: |
+            ${{ steps.cache.outputs.report-path || 'woo-cache-check-report.json' }}
+            cache-check/
+
+      - name: Show findings in code scanning
+        if: always() && steps.cache.outputs.sarif-path != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ steps.cache.outputs.sarif-path }}
+          category: woo-cache-check

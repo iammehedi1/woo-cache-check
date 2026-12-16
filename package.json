@@ -9,7 +9,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/index.js && esbuild src/cli.ts --bundle --platform=node --target=node20 --format=esm --banner:js='#!/usr/bin/env node' --outfile=dist/cli.js",
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/index.js && esbuild src/cli.ts --bundle --platform=node --target=node20 --format=esm --banner:js='#!/usr/bin/env node' --outfile=dist/cli.js && esbuild src/web.ts --bundle --format=iife --target=es2020 --minify --outfile=dist/decoder.js",
     "typecheck": "tsc --noEmit",
     "test": "playwright test",
     "fixture:correct": "node fixture/store.mjs --mode correct --port 10510",

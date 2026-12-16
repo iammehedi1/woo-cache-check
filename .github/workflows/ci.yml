@@ -188,6 +188,8 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
+          # Unique per attempt, so a re-run never collides with the first attempt's artifact.
+          name: github-pages-${{ github.run_attempt }}
 
   # Separate job: deploy-pages can miss an artifact uploaded a moment earlier in the same job.
   pages-deploy:
@@ -203,3 +205,5 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}

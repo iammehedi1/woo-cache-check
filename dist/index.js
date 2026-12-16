@@ -584,7 +584,7 @@ function toMarkdown(r) {
     (x) => `| ${LABEL[x.status]} | ${x.severity} | ${x.journey} | \`${cell(x.path)}\` | ${cell(x.name)} | \`${seq(x)}\` | ${cell(x.detail)} |`
   );
   return [
-    `### woo-cache-check ${r.version}: ${r.ok ? "PASS" : "FAIL"} (${r.passed} passed, ${r.failed} failed, ${r.warned} warnings${r.skipped ? `, ${r.skipped} skipped` : ""})`,
+    `### woo-cache-check ${r.version}: ${r.ok ? "PASS" : "FAIL"} (${r.passed} passed, ${r.failed} failed, ${r.warned} warning${r.warned === 1 ? "" : "s"}${r.skipped ? `, ${r.skipped} skipped` : ""})`,
     "",
     `Target \`${r.target}\` \xB7 cache layers seen: ${r.layers.length ? r.layers.map((l) => `\`${l}\``).join(", ") : "none (no known cache header)"}`,
     "",
