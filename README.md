@@ -177,10 +177,11 @@ bash lab/setup.sh          # real WooCommerce lab on :10520 (correct) and :10521
 
 ## Related tools
 
-- [request-path-inspector](https://github.com/iammehedi1/request-path-inspector): DevTools panel for one page's redirect chain and cache headers.
-- [woocommerce-performance-case-study](https://github.com/iammehedi1/woocommerce-performance-case-study): measured WooCommerce performance work on a synthetic lab.
-- [wordpress-vps-blueprint](https://github.com/iammehedi1/wordpress-vps-blueprint): Ansible blueprint for nginx, PHP-FPM and MariaDB per site.
-- [wp-hosting-doctor](https://github.com/iammehedi1/wp-hosting-doctor): WP-CLI health checks for autoload, object cache, cron and memory.
+- [wordpress-vps-blueprint](https://github.com/iammehedi1/wordpress-vps-blueprint): Ansible roles with a WooCommerce-safe nginx fastcgi cache and bypass maps; use it as a reference when the leaky config needs a correct replacement.
+- [request-path-inspector](https://github.com/iammehedi1/request-path-inspector): DevTools panel and HAR analyzer for cache layers, cookies and redirect chains; use it to inspect a single page when the action reports a leak.
+- [nginx-wp-lint](https://github.com/iammehedi1/nginx-wp-lint): WordPress-aware nginx config linter; use it to check fastcgi cache bypass and `Set-Cookie` rules in the config under test.
+- [cache-blockers](https://github.com/iammehedi1/cache-blockers): WordPress plugin that names what stops a page from being cached; use it when a leak or bypass needs attribution inside WordPress rather than at nginx.
+- [wp-hosting-doctor](https://github.com/iammehedi1/wp-hosting-doctor): Read-only WP-CLI checks for autoload, object cache, cron and PHP limits; use it to rule out hosting configuration before blaming the page cache.
 
 ## License
 
