@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 mkdir -p out
 
 dc() { docker compose -f compose.yml "$@"; }
-wp() { dc run --rm -T cli wp "$@"; }
+wp() { dc run --rm -T cli php -d memory_limit=1G /usr/local/bin/wp "$@"; }
 
 dc up -d --wait db
 dc up -d php nginx
