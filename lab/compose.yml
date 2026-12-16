@@ -1,0 +1,67 @@
+# Real WooCommerce behind nginx fastcgi_cache, used by CI (.github/workflows/ci.yml, job real-woocommerce).
+# One WordPress + WooCommerce install, two nginx server blocks in front of the same PHP-FPM pool:
+#   127.0.0.1:10520 -> nginx/correct.conf (WooCommerce-aware skip rules)
+#   127.0.0.1:10521 -> nginx/leaky.conf   (cache-everything copy-paste config, deliberately wrong)
+# All credentials here are throwaway values for a CI-only database that never leaves the runner.
+name: woo-cache-check
+
+services:
+  db:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wordpress
+      MARIADB_PASSWORD: ci-only-db-pass
+      MARIADB_RANDOM_ROOT_PASSWORD: '1'
+    healthcheck:
+      test: ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized']
+      interval: 3s
+      retries: 40
+
+  php:
+    image: wordpress:${WP_IMAGE_TAG:-php8.3-fpm}
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: ci-only-db-pass
+      WORDPRESS_DB_NAME: wordpress
+      # Both nginx ports serve the same site, so derive the site URL from the request's Host header.
+      # Otherwise WordPress would link and redirect leaky-port visitors to the correct port.
+      WORDPRESS_CONFIG_EXTRA: |
+        if (!empty($$_SERVER['HTTP_HOST']) && preg_match('/^127\.0\.0\.1:105[0-9]{2}$$/', $$_SERVER['HTTP_HOST'])) {
+          define('WP_HOME', 'http://' . $$_SERVER['HTTP_HOST']);
+          define('WP_SITEURL', 'http://' . $$_SERVER['HTTP_HOST']);
+        }
+    volumes:
+      - wp:/var/www/html
+
+  nginx:
+    image: nginx:${NGINX_IMAGE_TAG:-1.27-alpine}
+    depends_on: [php]
+    ports:
+      - 127.0.0.1:10520:80
+      - 127.0.0.1:10521:81
+    volumes:
+      - wp:/var/www/html:ro
+      - ./nginx/correct.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/leaky.conf:/etc/nginx/conf.d/leaky.conf:ro
+
+  cli:
+    image: wordpress:cli-php8.3
+    user: '33:33'
+    profiles: [tools]
+    depends_on: [php]
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: ci-only-db-pass
+      WORDPRESS_DB_NAME: wordpress
+      HOME: /tmp
+    volumes:
+      - wp:/var/www/html
+
+volumes:
+  wp:

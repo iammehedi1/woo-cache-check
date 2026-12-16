@@ -1,0 +1,31 @@
+name: Lab smoke
+on:
+  push:
+    branches: ['wip/**']
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash lab/setup.sh
+      - name: Dump headers for key URLs
+        run: |
+          source lab/out/inputs.env
+          echo "::add-mask::$CUSTOMER_PASS"
+          for port in 10520 10521; do
+            for u in / /shop/ /product/fictional-mug/ /cart/ /my-account/ "/?add-to-cart=$MUG_ID" "/?wc-ajax=get_refreshed_fragments" /wp-json/wc/store/v1/cart "/shop/?utm_source=a"; do
+              for n in 1 2; do
+                echo "== $port $u #$n"
+                curl -s -o /tmp/body -D - "http://127.0.0.1:$port$u" | grep -iE '^(HTTP/|x-fastcgi-cache|set-cookie|cache-control|vary|location)' | sed -E 's/(set-cookie: [^=]+=)[^;]*/\1[hidden]/I'
+                wc -c < /tmp/body
+              done
+            done
+          done
+      - if: failure()
+        run: docker compose -f lab/compose.yml logs --tail=200
