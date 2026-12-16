@@ -2,7 +2,7 @@
 
 All notable changes to this action. Versions follow semver; `@v1` always points at the latest 1.x release.
 
-## Unreleased
+## 1.1.1 (2026-12-17)
 
 ### Fixed
 - `hit-rules` rejects invalid header names, empty regexes and malformed patterns before any request with a readable error, instead of failing later inside `Headers.get`.

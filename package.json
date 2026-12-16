@@ -1,6 +1,6 @@
 {
   "name": "woo-cache-check",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "GitHub Action and CLI that catch WooCommerce page-cache leaks: shared carts, cached Set-Cookie, logged-in pages served to strangers, cart fragments and Store API caching.",
   "license": "MIT",
