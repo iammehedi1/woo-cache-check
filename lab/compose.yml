@@ -60,6 +60,7 @@ services:
       WORDPRESS_DB_PASSWORD: ci-only-db-pass
       WORDPRESS_DB_NAME: wordpress
       HOME: /tmp
+      WP_CLI_PHP_ARGS: -d memory_limit=512M
     volumes:
       - wp:/var/www/html
 
