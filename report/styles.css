@@ -217,7 +217,7 @@ textarea::placeholder { color: #5f6f6b; }
 }
 @media (max-width: 760px) {
   main { padding: 1.25rem 1rem 2rem; border-left: 0; border-right: 0; }
-  .layout.wrap { padding: 0; }
+  .layout.wrap { padding: 1rem 0 0; }
   .toc { padding: 0 1rem; }
   h1 { font-size: 1.75rem; }
   .placards, .confs { grid-template-columns: minmax(0, 1fr); }
