@@ -1,18 +1,21 @@
-name: WooCommerce Cache Check
-description: Check that anonymous catalog pages are cached while cart, checkout and logged-in pages bypass cache and keep sessions separate.
+name: WooCommerce Cache Leak Check
+description: Catch WooCommerce page-cache leaks before shoppers do - shared carts, cached Set-Cookie, logged-in pages served to strangers.
 author: iammehedi1
 branding:
   icon: shield
   color: purple
 inputs:
   base-url:
-    description: Staging or local store URL, for example http://127.0.0.1:10510. Its host must be in allowed-hosts.
+    description: Staging or local store URL, for example https://staging.example.test. Its host must be in allowed-hosts.
     required: true
   allowed-hosts:
-    description: Hosts the checker may contact, one per line or comma separated. Exact names only. Any other host, including redirect targets, is refused. Default 127.0.0.1 and localhost.
+    description: Hosts the checker may contact, one per line or comma separated. Exact names only. Any other host, including redirect targets, is refused before a request is sent. Default 127.0.0.1 and localhost.
+    required: false
+  cache-profile:
+    description: 'Which cache headers to read: auto (default, every layer found), or a list of cloudflare, nginx, varnish, litespeed, fastly, generic. A response counts as served from cache when any enabled layer says HIT, STALE, UPDATING or REVALIDATED.'
     required: false
   hit-rules:
-    description: 'Cache HIT rules, one "header-name: regex" per line (case-insensitive). A response is a HIT when any rule matches. Default matches x-cache, cf-cache-status, x-litespeed-cache, x-proxy-cache HIT values and a positive age.'
+    description: 'Optional override for cache-profile: "header-name: regex" per line (case-insensitive). When set, a response is a HIT only if a rule matches. Example: "x-cache: \bHIT\b".'
     required: false
   catalog-paths:
     description: Anonymous catalog paths that must become cache HITs after warm-up. Default /, /shop/, /product/fictional-mug/.
@@ -24,7 +27,16 @@ inputs:
     description: Cart page used for the session separation check. Default /cart/.
     required: false
   account-path:
-    description: Account page used for the logged-in journey. Default /my-account/.
+    description: Account page used for the logged-in journey and the login form. Default /my-account/.
+    required: false
+  fragments-path:
+    description: Cart fragments endpoint checked per session. Default /?wc-ajax=get_refreshed_fragments. "none" skips it.
+    required: false
+  store-api-path:
+    description: Store API cart endpoint checked per session. Default /wp-json/wc/store/v1/cart. "none" skips it; a 404 is reported as skipped.
+    required: false
+  utm-check:
+    description: Check whether utm_* campaign parameters reuse the cached page (warning only). Default true.
     required: false
   repeat:
     description: Requests per path (2 to 20). Default 3.
@@ -41,25 +53,48 @@ inputs:
   session-b-marker:
     description: Text that must appear in session B's cart and never in session A's. Default "Fictional Tote".
     required: false
+  login-username:
+    description: Test customer for the real WooCommerce login form (POST to account-path with the form nonce). Use a throwaway customer on staging. Takes precedence over login-path.
+    required: false
+  login-password:
+    description: Password for login-username. Pass it from a secret. It is redacted from every output.
+    required: false
   login-path:
-    description: GET path that logs in a fictional test user and sets the logged-in cookie. Default /?sim-login=fictional-alex (simulation only). Set to "none" to skip the logged-in journey.
+    description: Simple GET login path for test setups (default /?sim-login=fictional-alex, simulation only). "none" skips the logged-in journey when no login-username is set.
     required: false
   login-marker:
-    description: Text that only the logged-in account page shows. Default "Hello fictional-alex".
+    description: Text that only a logged-in account page shows, for example woocommerce-MyAccount-navigation. Default "Hello fictional-alex".
+    required: false
+  strict:
+    description: Treat warnings (utm, Vary) as failures. Default false.
     required: false
   timeout-ms:
-    description: Per-request timeout in milliseconds. Default 10000.
+    description: Per-request timeout in milliseconds (100 to 120000). Default 10000.
     required: false
   report-path:
     description: Where to write the redacted JSON report. Default woo-cache-check-report.json.
+    required: false
+  junit-path:
+    description: Optional JUnit XML output path (one testcase per check) for test-report actions.
+    required: false
+  sarif-path:
+    description: Optional SARIF 2.1.0 output path for github/codeql-action/upload-sarif. Findings point at the calling workflow file.
     required: false
 outputs:
   result:
     description: pass, fail, refused (target not allowlisted) or error.
   failed:
     description: Number of failed checks.
+  warned:
+    description: Number of warnings.
+  layers:
+    description: Cache layers seen in responses, for example "nginx (x-fastcgi-cache)".
   report-path:
     description: Path of the redacted JSON report.
+  junit-path:
+    description: Path of the JUnit XML file, when junit-path was set.
+  sarif-path:
+    description: Path of the SARIF file, when sarif-path was set.
 runs:
-  using: node20
+  using: node24
   main: dist/index.js

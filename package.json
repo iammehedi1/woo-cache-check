@@ -1,15 +1,15 @@
 {
   "name": "woo-cache-check",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "GitHub Action that checks a WooCommerce-style staging cache: catalog HITs, cart/checkout/account bypass, session separation.",
+  "description": "GitHub Action and CLI that catch WooCommerce page-cache leaks: shared carts, cached Set-Cookie, logged-in pages served to strangers, cart fragments and Store API caching.",
   "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/index.js",
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/index.js && esbuild src/cli.ts --bundle --platform=node --target=node20 --format=esm --banner:js='#!/usr/bin/env node' --outfile=dist/cli.js",
     "typecheck": "tsc --noEmit",
     "test": "playwright test",
     "fixture:correct": "node fixture/store.mjs --mode correct --port 10510",
@@ -21,5 +21,8 @@
     "@types/node": "^20.19.43",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.3"
+  },
+  "bin": {
+    "woo-cache-check": "dist/cli.js"
   }
 }

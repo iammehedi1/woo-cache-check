@@ -83,7 +83,11 @@ JSON
 echo "Smoke test (anonymous shop page twice on each port):"
 for port in 10520 10521; do
   for _ in 1 2; do
-    curl -s -o /dev/null -D - "http://127.0.0.1:$port/shop/" | grep -iE '^(HTTP/|x-fastcgi-cache|set-cookie)' | sed 's/=.*/=[value hidden]/' || true
+    curl -s -o /dev/null -D - "http://127.0.0.1:$port/shop/" | grep -iE '^(HTTP/|x-fastcgi-cache)' || true
   done
 done
+# Start the checks from a cold cache.
+dc exec -T nginx sh -c 'rm -rf /var/cache/nginx/correct/* /var/cache/nginx/leaky/*'
+dc restart nginx >/dev/null
+for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:10520/wp-login.php && break; sleep 1; done
 cat out/stack.json

@@ -19,8 +19,16 @@ const decision = (r: Report, name: string) => {
 // Runs the bundled action exactly as GitHub would: node dist/index.js with INPUT_* env vars.
 function runAction(inputs: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), 'woo-cache-check-'));
-  const files = { report: join(dir, 'report.json'), output: join(dir, 'output'), summary: join(dir, 'summary.md') };
-  const env: Record<string, string> = { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: files.output, GITHUB_STEP_SUMMARY: files.summary, 'INPUT_REPORT-PATH': files.report };
+  const files = { report: join(dir, 'report.json'), output: join(dir, 'output'), summary: join(dir, 'summary.md'), junit: join(dir, 'out/junit.xml'), sarif: join(dir, 'out/results.sarif') };
+  const env: Record<string, string> = {
+    PATH: process.env.PATH ?? '',
+    GITHUB_OUTPUT: files.output,
+    GITHUB_STEP_SUMMARY: files.summary,
+    GITHUB_WORKFLOW_REF: 'octo/shop/.github/workflows/cache.yml@refs/heads/main',
+    'INPUT_REPORT-PATH': files.report,
+    'INPUT_JUNIT-PATH': files.junit,
+    'INPUT_SARIF-PATH': files.sarif,
+  };
   for (const [k, v] of Object.entries(inputs)) env[`INPUT_${k.toUpperCase()}`] = v;
   const p = spawnSync(process.execPath, ['dist/index.js'], { env, encoding: 'utf8' });
   const read = (f: string) => {
@@ -30,7 +38,7 @@ function runAction(inputs: Record<string, string>) {
       return '';
     }
   };
-  return { status: p.status, stdout: p.stdout + p.stderr, report: read(files.report), output: read(files.output), summary: read(files.summary) };
+  return { status: p.status, stdout: p.stdout + p.stderr, report: read(files.report), output: read(files.output), summary: read(files.summary), junit: read(files.junit), sarif: read(files.sarif) };
 }
 
 test.describe('cache decision per route', () => {
@@ -58,9 +66,57 @@ test.describe('cache decision per route', () => {
     expect(r.ok).toBe(false);
     expect(decision(r, '/cart/ bypasses cache (anonymous)').actual).toBe('HIT');
     expect(decision(r, '/checkout/ bypasses cache (session A)').pass).toBe(false);
-    expect(decision(r, 'Session B sees only its own cart').detail).toContain('other session');
-    expect(decision(r, 'Anonymous catalog /').detail).toContain('Set-Cookie');
+    expect(decision(r, 'Session B sees only its own cart').detail).toContain('other shopper');
     expect(decision(r, 'Anonymous visitor never sees the logged-in account').pass).toBe(false);
+    const sc = decision(r, 'No cached response sets a cookie');
+    expect(sc.status).toBe('fail');
+    expect(sc.severity).toBe('critical');
+    expect(sc.detail).toContain('wp_woocommerce_session_sim');
+    for (const name of ['Cart fragments (wc-ajax) never cached or shared', 'Store API cart never cached or shared']) {
+      expect(decision(r, name).actual, name).toBe('LEAK');
+      expect(decision(r, name).severity).toBe('critical');
+    }
+    expect(decision(r, 'utm_* parameters share the cache entry of /shop/').status).toBe('warn');
+    expect(r.warned).toBe(1);
+  });
+
+  test('correct store: utm values reuse the cache entry, fragments and Store API bypass, no session replay', async () => {
+    const r = await run({ 'base-url': CORRECT });
+    expect(decision(r, 'utm_* parameters share the cache entry of /shop/').status).toBe('pass');
+    expect(decision(r, 'Store API cart never cached or shared').observations).toHaveLength(6);
+    expect(decision(r, "A new shopper never receives another shopper's session cookie").status).toBe('pass');
+    expect(decision(r, 'No cached response sets a cookie').status).toBe('pass');
+    expect(r.layers).toEqual(['generic (x-cache)']);
+    expect(r.version).toMatch(/^1\.\d+\.\d+$/);
+  });
+
+  test('strict mode turns warnings into failures', async () => {
+    const r = await run({ 'base-url': BROKEN, strict: 'true', 'login-path': 'none' });
+    expect(decision(r, 'utm_* parameters share the cache entry of /shop/').status).toBe('fail');
+    expect(r.warned).toBe(0);
+  });
+
+  test('WooCommerce login form: nonce from a cache-busting URL, then POST', async () => {
+    const good = await run({ 'base-url': CORRECT, 'login-username': 'fictional-alex', 'login-password': 'fixture-only-pass' });
+    expect(decision(good, 'Logged-in account page bypasses cache').status).toBe('pass');
+    const bad = await run({ 'base-url': CORRECT, 'login-username': 'fictional-alex', 'login-password': 'wrong-pass' });
+    expect(decision(bad, 'Logged-in account page bypasses cache').detail).toContain('did not set a wordpress_logged_in_ cookie');
+  });
+
+  test('paths set to none are skipped, and a 404 endpoint is reported as skipped', async () => {
+    const r = await run({ 'base-url': CORRECT, 'fragments-path': 'none', 'store-api-path': '/wp-json/missing/', 'utm-check': 'false', 'login-path': 'none' });
+    expect(r.results.some((x) => x.id === 'cart-fragments-session-separation')).toBe(false);
+    expect(r.results.some((x) => x.id === 'utm-cache-key')).toBe(false);
+    expect(r.results.find((x) => x.id === 'store-api-session-separation')?.status).toBe('skip');
+    expect(r.skipped).toBe(1);
+  });
+
+  test('invalid inputs are rejected with a clear message', () => {
+    expect(() => cfg({ 'base-url': CORRECT, repeat: '1' })).toThrow(/repeat/);
+    expect(() => cfg({ 'base-url': CORRECT, 'cache-profile': 'akamai' })).toThrow(/Unknown cache-profile "akamai"/);
+    expect(() => cfg({ 'base-url': CORRECT, strict: 'maybe' })).toThrow(/strict/);
+    expect(() => cfg({ 'base-url': CORRECT, 'login-username': 'x' })).toThrow(/login-password/);
+    expect(() => cfg({ 'base-url': CORRECT, 'timeout-ms': '5' })).toThrow(/timeout-ms/);
   });
 
   test('custom hit rules decide the result: a rule that never matches fails catalog checks', async () => {
@@ -76,18 +132,39 @@ test.describe('bundled action (dist/index.js)', () => {
     expect(a.status, a.stdout).toBe(0);
     expect(a.output).toContain('result=pass');
     expect(JSON.parse(a.report).ok).toBe(true);
-    expect(a.summary).toContain('woo-cache-check: PASS');
+    expect(a.summary).toMatch(/woo-cache-check 1\.\d+\.\d+: PASS/);
+    expect(a.output).toContain('layers=generic (x-cache)');
+    expect(a.junit).toContain('failures="0"');
+    expect(JSON.parse(a.sarif).runs[0].results).toEqual([]);
+  });
+
+  test('writes JUnit and SARIF with failures pointing at the calling workflow', () => {
+    const a = runAction({ 'base-url': BROKEN });
+    expect(a.output).toMatch(/junit-path=.*junit\.xml/);
+    expect(a.junit.match(/<testcase /g)?.length).toBe(JSON.parse(a.report).results.length);
+    expect(a.junit).toContain('<failure message="Session B saw the other shopper');
+    const sarif = JSON.parse(a.sarif);
+    expect(sarif.version).toBe('2.1.0');
+    const results = sarif.runs[0].results;
+    expect(results.length).toBe(JSON.parse(a.report).failed + JSON.parse(a.report).warned);
+    expect(results[0].locations[0].physicalLocation.artifactLocation.uri).toBe('.github/workflows/cache.yml');
+    const ruleIds = sarif.runs[0].tool.driver.rules.map((x: { id: string }) => x.id);
+    expect(new Set(ruleIds).size).toBe(ruleIds.length);
+    for (const x of results) expect(ruleIds).toContain(x.ruleId);
   });
 
   test('exits non-zero on the misconfigured store', () => {
     const a = runAction({ 'base-url': BROKEN });
     expect(a.status).toBe(1);
     expect(a.output).toContain('result=fail');
-    expect(a.stdout).toContain('::error title=Session B sees only its own cart::');
+    expect(a.stdout).toContain('::error title=Session B sees only its own cart::[critical]');
+    expect(a.stdout).toContain('::warning title=utm_* parameters share the cache entry of /shop/::');
+    expect(a.output).toContain('warned=1');
   });
 
-  test('no cookie or session value appears in any output', async ({ request }) => {
-    const runs = [runAction({ 'base-url': CORRECT }), runAction({ 'base-url': BROKEN })];
+  test('no cookie, session value or password appears in any output', async ({ request }) => {
+    const login = { 'login-username': 'fictional-alex', 'login-password': 'fixture-only-pass' };
+    const runs = [runAction({ 'base-url': CORRECT, ...login }), runAction({ 'base-url': BROKEN, ...login })];
     const issued: string[] = [
       ...(await (await request.get(`${CORRECT}/__sim/issued`)).json()),
       ...(await (await request.get(`${BROKEN}/__sim/issued`)).json()),
@@ -95,7 +172,8 @@ test.describe('bundled action (dist/index.js)', () => {
     expect(issued.length).toBeGreaterThan(4);
     expect(runs[1].report).toContain('"set-cookie": "[redacted]"'); // the leaked cookie was observed, value hidden
     for (const a of runs) {
-      const all = a.stdout + a.report + a.output + a.summary;
+      const all = a.stdout + a.report + a.output + a.summary + a.junit + a.sarif;
+      expect(all).not.toContain('fixture-only-pass');
       for (const v of issued) expect(all).not.toContain(v);
       expect(all).not.toMatch(/(wp_woocommerce_session_sim|wordpress_logged_in_sim)=\w/);
     }

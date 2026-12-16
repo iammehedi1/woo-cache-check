@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'wip/**']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -11,18 +11,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
-    name: Typecheck, dist check, Playwright tests
+    name: Typecheck, dist check, tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npm run typecheck
@@ -35,85 +35,148 @@ jobs:
         env:
           CI: 'true'
 
-  action-pass:
-    name: Action vs correct store (expects pass)
+  action-simulation:
+    name: Action vs simulated stores (pass, expected failure, refused, published v1)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Start simulated store (correct mode)
+      - name: Start both simulated stores
         run: |
           node fixture/store.mjs --mode correct --port 10510 &
+          node fixture/store.mjs --mode misconfigured --port 10511 &
           curl -sSf --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:10510/healthz
-      - name: Run woo-cache-check from this repo
-        id: check
+          curl -sSf --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:10511/healthz
+
+      - name: Correct store (expects pass)
+        id: pass
         uses: ./
         with:
           base-url: http://127.0.0.1:10510
-          report-path: report-pass.json
-      - name: Assert pass
-        run: test "${{ steps.check.outputs.result }}" = pass
-      - uses: actions/upload-artifact@v7
-        with:
-          name: report-pass
-          path: report-pass.json
+          report-path: out/sim-pass.json
+      - run: test "${{ steps.pass.outputs.result }}" = pass
 
-  action-expected-failure:
-    name: Action vs misconfigured store (expects failure)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Start simulated store (misconfigured mode)
-        run: |
-          node fixture/store.mjs --mode misconfigured --port 10511 &
-          curl -sSf --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:10511/healthz
-      - name: Run woo-cache-check from this repo (this step should fail)
-        id: check
+      - name: Misconfigured store (this step should fail)
+        id: fail
         continue-on-error: true
         uses: ./
         with:
           base-url: http://127.0.0.1:10511
-          report-path: report-expected-failure.json
+          report-path: out/sim-fail.json
       - name: Assert the misconfiguration was reported as failure
         run: |
-          test "${{ steps.check.outcome }}" = failure
-          test "${{ steps.check.outputs.result }}" = fail
-          node -e '
-            const r = require("./report-expected-failure.json");
-            const failed = r.results.filter(x => !x.pass).map(x => x.name);
-            for (const must of ["Session B sees only its own cart", "/cart/ bypasses cache (anonymous)"])
-              if (!failed.includes(must)) { console.error("missing expected failure:", must); process.exit(1); }
-            console.log("Expected failures present:", failed.length);
-          '
-      - uses: actions/upload-artifact@v7
-        with:
-          name: report-expected-failure
-          path: report-expected-failure.json
+          test "${{ steps.fail.outcome }}" = failure
+          test "${{ steps.fail.outputs.result }}" = fail
+          node scripts/assert-failures.mjs out/sim-fail.json cart-session-separation store-api-session-separation cart-fragments-session-separation logged-in-content-leak set-cookie-on-cached-response bypass-route
 
-  action-refuses-host:
-    name: Action refuses a non-allowlisted host
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Point the action at example.com (this step should fail)
-        id: check
+      - name: Non-allowlisted host (this step should fail before any request)
+        id: refused
         continue-on-error: true
         uses: ./
         with:
           base-url: https://example.com
       - name: Assert refused
         run: |
-          test "${{ steps.check.outcome }}" = failure
-          test "${{ steps.check.outputs.result }}" = refused
-          echo '{"target":"https://example.com","outcome":"${{ steps.check.outcome }}","result":"${{ steps.check.outputs.result }}"}' > refused.json
+          test "${{ steps.refused.outcome }}" = failure
+          test "${{ steps.refused.outputs.result }}" = refused
+          echo '{"target":"https://example.com","outcome":"${{ steps.refused.outcome }}","result":"${{ steps.refused.outputs.result }}"}' > out/refused.json
+
+      # Users pinned to the moving major tag: the published @v1 must keep passing the v1.0 inputs.
+      - name: Published iammehedi1/woo-cache-check@v1 (v1.0 inputs)
+        id: published
+        uses: iammehedi1/woo-cache-check@v1
+        with:
+          base-url: http://127.0.0.1:10510
+          report-path: out/published-v1.json
+      - run: test "${{ steps.published.outputs.result }}" = pass
+
       - uses: actions/upload-artifact@v7
         with:
-          name: refused
-          path: refused.json
+          name: simulation-reports
+          path: out/
+
+  real-woocommerce:
+    name: Action vs real WooCommerce behind nginx fastcgi_cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start WordPress + WooCommerce + MariaDB + nginx (Docker Compose) and seed a fictional store
+        run: bash lab/setup.sh
+      - name: Load store IDs and the throwaway customer password
+        run: |
+          source lab/out/inputs.env
+          echo "::add-mask::$CUSTOMER_PASS"
+          {
+            echo "MUG_ID=$MUG_ID"
+            echo "TOTE_ID=$TOTE_ID"
+            echo "CUSTOMER_PASS=$CUSTOMER_PASS"
+          } >> "$GITHUB_ENV"
+
+      - name: Correct nginx config, 127.0.0.1:10520 (expects pass)
+        id: correct
+        uses: ./
+        with:
+          base-url: http://127.0.0.1:10520
+          catalog-paths: |
+            /
+            /shop/
+            /product/fictional-mug/
+          session-a-add-to-cart: /?add-to-cart=${{ env.MUG_ID }}
+          session-a-marker: Fictional Mug
+          session-b-add-to-cart: /?add-to-cart=${{ env.TOTE_ID }}
+          session-b-marker: Fictional Tote
+          login-username: fictional-alex
+          login-password: ${{ env.CUSTOMER_PASS }}
+          login-marker: woocommerce-MyAccount-navigation
+          report-path: out/woo-correct.json
+          junit-path: out/woo-correct.junit.xml
+          sarif-path: out/woo-correct.sarif
+      - run: test "${{ steps.correct.outputs.result }}" = pass
+
+      - name: Leaky nginx config, 127.0.0.1:10521 (this step should fail)
+        id: leaky
+        continue-on-error: true
+        uses: ./
+        with:
+          base-url: http://127.0.0.1:10521
+          catalog-paths: |
+            /
+            /shop/
+            /product/fictional-mug/
+          session-a-add-to-cart: /?add-to-cart=${{ env.MUG_ID }}
+          session-a-marker: Fictional Mug
+          session-b-add-to-cart: /?add-to-cart=${{ env.TOTE_ID }}
+          session-b-marker: Fictional Tote
+          login-username: fictional-alex
+          login-password: ${{ env.CUSTOMER_PASS }}
+          login-marker: woocommerce-MyAccount-navigation
+          report-path: out/woo-leaky.json
+          junit-path: out/woo-leaky.junit.xml
+          sarif-path: out/woo-leaky.sarif
+      - name: Assert the leaks were caught
+        run: |
+          test "${{ steps.leaky.outcome }}" = failure
+          test "${{ steps.leaky.outputs.result }}" = fail
+          node scripts/assert-failures.mjs out/woo-leaky.json cart-session-separation session-cookie-replay set-cookie-on-cached-response logged-in-content-leak cart-fragments-session-separation store-api-session-separation bypass-route
+
+      - name: Keep the evidence (redacted reports, stack versions, nginx configs)
+        if: always()
+        run: |
+          cp lab/out/stack.json out/woo-stack.json
+          cp lab/nginx/correct.conf lab/nginx/leaky.conf out/
+          ! grep -rF "$CUSTOMER_PASS" out/
+      - if: failure()
+        run: docker compose -f lab/compose.yml logs --tail=150 nginx php
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: woocommerce-reports
+          path: out/
 
   pages-build:
     name: Build verification report
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, action-pass, action-expected-failure, action-refuses-host]
+    needs: [test, action-simulation, real-woocommerce]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -121,7 +184,7 @@ jobs:
         with:
           path: reports
           merge-multiple: true
-      - run: node scripts/build-report.mjs --pass reports/report-pass.json --fail reports/report-expected-failure.json --refused reports/refused.json --out site
+      - run: node scripts/build-report.mjs --in reports --out site
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site

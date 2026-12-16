@@ -9,6 +9,7 @@
 //                request carrying a WooCommerce session or logged-in cookie (like a sane page cache).
 // misconfigured: caches every 200 response keyed by URL only (ignores cookies, caches /cart/),
 //                and the home page starts a session for everyone, so the cookie gets cached and replayed.
+//                Cart fragments (wc-ajax) and the Store API cart are cached by URL too.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 
@@ -30,6 +31,9 @@ const issued = []; // every cookie value handed out, exposed at /__sim/issued so
 const cache = new Map(); // cache key -> { status, headers, body, at }
 
 const token = () => randomBytes(12).toString('hex');
+// Form login (POST /my-account/, like WooCommerce). Fictional account; the password is a fixture value, not a secret.
+const SIM_USER = { username: 'fictional-alex', password: 'fixture-only-pass' };
+const LOGIN_NONCE = token();
 const issue = (v) => (issued.push(v), v);
 
 function parseCookies(req) {
@@ -57,6 +61,10 @@ function render(url, c) {
   const items = (carts.get(sid) || []).map((id) => PRODUCTS[id].name);
   const p = url.pathname;
   const priv = mode === 'correct' ? NO_STORE : 'public, max-age=600';
+  if (url.searchParams.get('wc-ajax') === 'get_refreshed_fragments') {
+    const mini = items.length ? `<ul class="woocommerce-mini-cart">${items.map((n) => `<li>${n}</li>`).join('')}</ul>` : '<p>No products in the cart.</p>';
+    return { status: 200, headers: { 'content-type': 'application/json', 'cache-control': priv }, body: JSON.stringify({ fragments: { 'div.widget_shopping_cart_content': mini }, cart_hash: items.length ? 'sim' : '' }) };
+  }
   if (p === '/') {
     const headers = { 'cache-control': 'public, max-age=600' };
     // Misconfiguration: a plugin starts a WooCommerce session for every visitor on the home page.
@@ -71,7 +79,18 @@ function render(url, c) {
   if (p === '/checkout/')
     return { status: 200, headers: { 'cache-control': priv }, body: page('Checkout', `<p>${items.length} item(s). No payment is taken in this simulation.</p>`) };
   if (p === '/my-account/')
-    return { status: 200, headers: { 'cache-control': priv }, body: page('My account', user ? `<p>Hello ${user}</p>` : '<p>Please log in.</p>') };
+    return {
+      status: 200,
+      headers: { 'cache-control': priv },
+      body: page(
+        'My account',
+        user
+          ? `<p>Hello ${user}</p>`
+          : `<form method="post" class="woocommerce-form-login"><input type="hidden" id="woocommerce-login-nonce" name="woocommerce-login-nonce" value="${LOGIN_NONCE}" /><input type="hidden" name="_wp_http_referer" value="/my-account/" /><input name="username"><input name="password" type="password"><button name="login" value="Log in">Log in</button></form>`,
+      ),
+    };
+  if (p === '/wp-json/wc/store/v1/cart')
+    return { status: 200, headers: { 'content-type': 'application/json', 'cache-control': priv }, body: JSON.stringify({ items: items.map((name) => ({ name, quantity: 1 })), items_count: items.length }) };
   // Lets tests prove a redirect to a non-allowlisted host is refused.
   if (p === '/redirect-out/') return { status: 302, headers: { location: 'http://example.invalid/' }, body: '' };
   return { status: 404, headers: { 'cache-control': 'no-store' }, body: page('Not found', '') };
@@ -82,7 +101,7 @@ function send(res, { status, headers, body }, extra) {
   res.end(body);
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://store.invalid');
   const c = parseCookies(req);
 
@@ -100,6 +119,16 @@ const server = http.createServer((req, res) => {
       body: '',
     });
   }
+  if (req.method === 'POST' && url.pathname === '/my-account/') {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const f = new URLSearchParams(raw);
+    if (f.get('woocommerce-login-nonce') !== LOGIN_NONCE || f.get('username') !== SIM_USER.username || f.get('password') !== SIM_USER.password)
+      return send(res, { status: 200, headers: { 'cache-control': NO_STORE }, body: page('My account', '<p>Error: the username or password is incorrect.</p>') });
+    const t = issue(token());
+    users.set(t, SIM_USER.username);
+    return send(res, { status: 302, headers: { location: '/my-account/', 'cache-control': NO_STORE, 'set-cookie': [`wordpress_logged_in_sim=${t}; Path=/; HttpOnly`] }, body: '' });
+  }
   const login = url.searchParams.get('sim-login');
   if (login) {
     const t = issue(token());
@@ -107,8 +136,10 @@ const server = http.createServer((req, res) => {
     return send(res, { status: 302, headers: { location: '/my-account/', 'cache-control': NO_STORE, 'set-cookie': [`wordpress_logged_in_sim=${t}; Path=/; HttpOnly`] }, body: '' });
   }
 
-  const key = url.pathname + url.search;
-  const bypassPath = /^\/(cart|checkout|my-account)\//.test(url.pathname);
+  // correct mode drops utm_* parameters from the cache key, like the nginx lab config does.
+  const keyParams = new URLSearchParams([...url.searchParams].filter(([k]) => mode === 'misconfigured' || !k.startsWith('utm_')));
+  const key = url.pathname + (keyParams.size ? `?${keyParams}` : '');
+  const bypassPath = /^\/(cart|checkout|my-account|wp-json)\//.test(url.pathname) || url.searchParams.has('wc-ajax');
   const hasSession = Object.keys(c).some((k) => /^(wp_woocommerce_session_|woocommerce_items_in_cart|wordpress_logged_in_)/.test(k));
   const cacheable = req.method === 'GET' && (mode === 'misconfigured' || (!bypassPath && !hasSession));
 
