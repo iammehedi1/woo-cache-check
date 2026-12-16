@@ -239,7 +239,7 @@ function isHit(headers, rules) {
     return val !== null && r.pattern.test(val.trim());
   });
 }
-var SESSION_COOKIE = /^(wp_woocommerce_session_|woocommerce_cart_hash|wordpress_logged_in_|wordpress_sec_|wp_woocommerce_session)/i;
+var SESSION_COOKIE = /^(wp_woocommerce_session_|wordpress_logged_in_|wordpress_sec_)/i;
 var jar = (name) => ({ name, cookies: /* @__PURE__ */ new Map() });
 var rand = () => Math.random().toString(36).slice(2, 10);
 var withQuery = (path, q) => `${path}${path.includes("?") ? "&" : "?"}${q}`;

@@ -197,7 +197,9 @@ export function isHit(headers: Headers, rules: Rule[]): boolean {
 }
 
 // Cookies that identify a shopper. If two shoppers ever hold the same value for one of these, they share a session.
-const SESSION_COOKIE = /^(wp_woocommerce_session_|woocommerce_cart_hash|wordpress_logged_in_|wordpress_sec_|wp_woocommerce_session)/i;
+// Not woocommerce_cart_hash or woocommerce_items_in_cart: those are derived from cart contents and match
+// for any two shoppers with the same items (found on real WooCommerce in CI).
+const SESSION_COOKIE = /^(wp_woocommerce_session_|wordpress_logged_in_|wordpress_sec_)/i;
 
 interface Jar {
   name: string;

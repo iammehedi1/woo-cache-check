@@ -7,11 +7,12 @@
 //
 // correct:       caches anonymous catalog pages only; bypasses cart, checkout, account and any
 //                request carrying a WooCommerce session or logged-in cookie (like a sane page cache).
-// misconfigured: caches every 200 response keyed by URL only (ignores cookies, caches /cart/),
+// misconfigured: caches every 200 response keyed by URL only (ignores cookies, caches /cart/), caches the
+//                add-to-cart redirect with its Set-Cookie,
 //                and the home page starts a session for everyone, so the cookie gets cached and replayed.
 //                Cart fragments (wc-ajax) and the Store API cart are cached by URL too.
 import http from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -111,13 +112,29 @@ const server = http.createServer(async (req, res) => {
   // Actions are never cached.
   const add = url.searchParams.get('add-to-cart');
   if (add && PRODUCTS[add]) {
+    // misconfigured: the add-to-cart redirect is cached by URL WITH its Set-Cookie (like nginx with
+    // fastcgi_ignore_headers Set-Cookie), so the next shopper on the same URL gets the first shopper's session.
+    const actionKey = `action:${url.pathname}${url.search}`;
+    const cached = mode === 'misconfigured' && cache.get(actionKey);
+    if (cached) return send(res, cached, { 'x-cache': 'HIT', age: '1' });
     const sid = c.wp_woocommerce_session_sim || issue(token());
     carts.set(sid, [...(carts.get(sid) || []), Number(add)]);
-    return send(res, {
+    const out = {
       status: 302,
-      headers: { location: '/cart/', 'cache-control': NO_STORE, 'set-cookie': [`wp_woocommerce_session_sim=${sid}; Path=/; HttpOnly`, 'woocommerce_items_in_cart=1; Path=/'] },
+      headers: {
+        location: '/cart/',
+        'cache-control': NO_STORE,
+        'set-cookie': [
+          `wp_woocommerce_session_sim=${sid}; Path=/; HttpOnly`,
+          'woocommerce_items_in_cart=1; Path=/',
+          // Like WooCommerce: a hash of the cart contents, identical for two shoppers with the same items.
+          `woocommerce_cart_hash=${createHash('md5').update(JSON.stringify(carts.get(sid))).digest('hex')}; Path=/`,
+        ],
+      },
       body: '',
-    });
+    };
+    if (mode === 'misconfigured') cache.set(actionKey, { ...out, at: Date.now() });
+    return send(res, out, { 'x-cache': mode === 'misconfigured' ? 'MISS' : 'BYPASS' });
   }
   if (req.method === 'POST' && url.pathname === '/my-account/') {
     let raw = '';

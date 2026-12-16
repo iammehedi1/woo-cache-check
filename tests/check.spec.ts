@@ -78,6 +78,10 @@ test.describe('cache decision per route', () => {
     }
     expect(decision(r, 'utm_* parameters share the cache entry of /shop/').status).toBe('warn');
     expect(r.warned).toBe(1);
+    const replay = decision(r, "A new shopper never receives another shopper's session cookie");
+    expect(replay.status).toBe('fail');
+    expect(replay.detail).toContain('wp_woocommerce_session_sim');
+    expect(replay.detail).not.toContain('cart_hash'); // same items, same hash: not a session identifier
   });
 
   test('correct store: utm values reuse the cache entry, fragments and Store API bypass, no session replay', async () => {

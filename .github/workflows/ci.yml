@@ -66,7 +66,7 @@ jobs:
         run: |
           test "${{ steps.fail.outcome }}" = failure
           test "${{ steps.fail.outputs.result }}" = fail
-          node scripts/assert-failures.mjs out/sim-fail.json cart-session-separation store-api-session-separation cart-fragments-session-separation logged-in-content-leak set-cookie-on-cached-response bypass-route
+          node scripts/assert-failures.mjs out/sim-fail.json cart-session-separation session-cookie-replay store-api-session-separation cart-fragments-session-separation logged-in-content-leak set-cookie-on-cached-response bypass-route
 
       - name: Non-allowlisted host (this step should fail before any request)
         id: refused

@@ -7,3 +7,7 @@ site/
 .env
 .DS_Store
 lab/out/
+PRODUCT.md
+DESIGN.md
+DESIGN.json
+.impeccable/
